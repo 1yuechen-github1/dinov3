@@ -19,3 +19,8 @@ dist/
 
 
 /dinov3-vitl16
+
+*.png
+*.jpg
+*.jpeg
+*.bin

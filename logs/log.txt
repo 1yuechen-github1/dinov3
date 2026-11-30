@@ -1,0 +1,22 @@
+I20261125 11:21:41 3455733 dinov3 torch_distributed_wrapper.py:255] PyTorch distributed environment: manual job using 127.0.0.1:42319 (rank=0, world size=1)
+I20261125 11:21:41 3455733 dinov3 torch_distributed_wrapper.py:268] Initializing process group with backend=nccl
+W20261125 11:21:41 3455733 py.warnings warnings.py:110] /home/yongkang/miniconda3/envs/Dinov3/lib/python3.11/site-packages/torch/distributed/c10d_logger.py:83: UserWarning: barrier(): using the device under current context. You can specify `device_id` in `init_process_group` to mute this warning.
+  return func(*args, **kwargs)
+
+I20261125 11:21:42 3455733 dinov3 config.py:209] git:
+  sha: 16dea7aae286fead3ae6924a76c823cc31dfff79, status: clean, branch: main
+
+I20261125 11:21:42 3455733 dinov3 config.py:213] conda env name: Dinov3
+I20261125 11:21:42 3455733 dinov3 config.py:214] conda env path: /home/yongkang/miniconda3/envs/Dinov3
+I20261125 11:21:42 3455733 dinov3 config.py:215] python path: ['/home/yongkang/CY-SPACE/code/Dinov3/dinov3/dinov3/eval/segmentation', '/home/yongkang/miniconda3/envs/Dinov3/lib/python311.zip', '/home/yongkang/miniconda3/envs/Dinov3/lib/python3.11', '/home/yongkang/miniconda3/envs/Dinov3/lib/python3.11/lib-dynload', '/home/yongkang/miniconda3/envs/Dinov3/lib/python3.11/site-packages']
+I20261125 11:23:54 3460287 dinov3 torch_distributed_wrapper.py:255] PyTorch distributed environment: manual job using 127.0.0.1:37689 (rank=0, world size=1)
+I20261125 11:23:54 3460287 dinov3 torch_distributed_wrapper.py:268] Initializing process group with backend=nccl
+W20261125 11:23:54 3460287 py.warnings warnings.py:110] /home/yongkang/miniconda3/envs/Dinov3/lib/python3.11/site-packages/torch/distributed/c10d_logger.py:83: UserWarning: barrier(): using the device under current context. You can specify `device_id` in `init_process_group` to mute this warning.
+  return func(*args, **kwargs)
+
+I20261125 11:23:55 3460287 dinov3 config.py:209] git:
+  sha: 16dea7aae286fead3ae6924a76c823cc31dfff79, status: clean, branch: main
+
+I20261125 11:23:55 3460287 dinov3 config.py:213] conda env name: Dinov3
+I20261125 11:23:55 3460287 dinov3 config.py:214] conda env path: /home/yongkang/miniconda3/envs/Dinov3
+I20261125 11:23:55 3460287 dinov3 config.py:215] python path: ['/home/yongkang/CY-SPACE/code/Dinov3/dinov3/dinov3/eval/segmentation', '/home/yongkang/miniconda3/envs/Dinov3/lib/python311.zip', '/home/yongkang/miniconda3/envs/Dinov3/lib/python3.11', '/home/yongkang/miniconda3/envs/Dinov3/lib/python3.11/lib-dynload', '/home/yongkang/miniconda3/envs/Dinov3/lib/python3.11/site-packages']
