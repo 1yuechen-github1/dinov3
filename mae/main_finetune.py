@@ -35,8 +35,54 @@ from util.pos_embed import interpolate_pos_embed
 from util.misc import NativeScalerWithGradNormCount as NativeScaler
 
 import models_vit
+from sklearn.metrics import (accuracy_score, auc, classification_report,
+                             confusion_matrix, f1_score, precision_recall_curve,
+                             roc_curve)
 
 from engine_finetune import train_one_epoch, evaluate
+
+
+def metric_report(y_true, y_pred, y_prob, class_names, output_dir, prefix,
+                  make_plots=True, write_files=True):
+    output_dir = Path(output_dir); output_dir.mkdir(parents=True, exist_ok=True)
+    cm = confusion_matrix(y_true, y_pred, labels=list(range(len(class_names))))
+    report = classification_report(y_true, y_pred, target_names=class_names,
+                                   output_dict=True, zero_division=0)
+    metrics = {'accuracy': accuracy_score(y_true, y_pred),
+               'macro_f1': f1_score(y_true, y_pred, average='macro', zero_division=0),
+               'weighted_f1': f1_score(y_true, y_pred, average='weighted', zero_division=0),
+               'per_class': report, 'confusion_matrix': cm.tolist()}
+    if write_files:
+        (output_dir / f'{prefix}_metrics.json').write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding='utf-8')
+    try:
+        if not make_plots: raise ImportError
+        import matplotlib.pyplot as plt; import seaborn as sns
+        plt.figure(figsize=(max(6, len(class_names)), max(5, len(class_names)*.7)))
+        sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', xticklabels=class_names, yticklabels=class_names)
+        plt.xlabel('Predicted'); plt.ylabel('True'); plt.tight_layout(); plt.savefig(output_dir / f'{prefix}_confusion_matrix.png', dpi=180); plt.close()
+        plt.figure(figsize=(7, 6))
+        for c, name in enumerate(class_names):
+            if len(np.unique(y_true == c)) == 2:
+                fpr, tpr, _ = roc_curve((y_true == c).astype(int), y_prob[:, c]); plt.plot(fpr, tpr, label=f'{name} (AUC={auc(fpr,tpr):.3f})')
+        plt.plot([0,1],[0,1],'k--'); plt.xlabel('False Positive Rate'); plt.ylabel('True Positive Rate'); plt.legend(); plt.tight_layout(); plt.savefig(output_dir / f'{prefix}_roc.png', dpi=180); plt.close()
+        plt.figure(figsize=(7, 6))
+        for c, name in enumerate(class_names):
+            precision, recall, _ = precision_recall_curve((y_true == c).astype(int), y_prob[:, c]); plt.plot(recall, precision, label=name)
+        plt.xlabel('Recall'); plt.ylabel('Precision'); plt.legend(); plt.tight_layout(); plt.savefig(output_dir / f'{prefix}_pr.png', dpi=180); plt.close()
+    except ImportError: print('未安装 matplotlib/seaborn，跳过图像生成', flush=True)
+    print(f'[{prefix}] Accuracy={metrics["accuracy"]:.4f} Macro-F1={metrics["macro_f1"]:.4f} Weighted-F1={metrics["weighted_f1"]:.4f}', flush=True)
+    print(classification_report(y_true, y_pred, target_names=class_names, zero_division=0), flush=True)
+    return metrics
+
+
+@torch.no_grad()
+def collect_predictions(data_loader, model, device):
+    model.eval(); ys, ps, probs = [], [], []
+    for batch in data_loader:
+        images, target = batch[0].to(device, non_blocking=True), batch[-1].to(device, non_blocking=True)
+        with torch.cuda.amp.autocast(): output = model(images)
+        ys.append(target.cpu().numpy()); ps.append(output.argmax(1).cpu().numpy()); probs.append(torch.softmax(output, dim=1).cpu().numpy())
+    return np.concatenate(ys), np.concatenate(ps), np.concatenate(probs)
 
 
 def get_args_parser():
@@ -299,8 +345,28 @@ def main(args):
 
     misc.load_model(args=args, model_without_ddp=model_without_ddp, optimizer=optimizer, loss_scaler=loss_scaler)
 
+    class_names = dataset_val.classes
+    if dataset_train.class_to_idx != dataset_val.class_to_idx or len(class_names) != args.nb_classes:
+        raise ValueError('Train/val class mappings and nb_classes must agree')
+    # Full validation data avoids duplicate/padded samples from distributed samplers.
+    report_loader = torch.utils.data.DataLoader(
+        dataset_val, batch_size=args.batch_size, shuffle=False,
+        num_workers=args.num_workers, pin_memory=args.pin_mem, drop_last=False)
+    best_f1 = -1.0
+    if args.resume:
+        if args.resume.startswith('https'):
+            resume_state = torch.hub.load_state_dict_from_url(args.resume, map_location='cpu')
+        else:
+            resume_state = torch.load(args.resume, map_location='cpu', weights_only=False)
+        best_f1 = resume_state.get('best_macro_f1', -1.0)
+        del resume_state
+
     if args.eval:
         test_stats = evaluate(data_loader_val, model, device)
+        y_true, y_pred, y_prob = collect_predictions(report_loader, model_without_ddp, device)
+        if misc.is_main_process():
+            metric_report(y_true, y_pred, y_prob, class_names, args.output_dir or '.',
+                          'eval', make_plots=bool(args.output_dir), write_files=bool(args.output_dir))
         print(f"Accuracy of the network on the {len(dataset_val)} test images: {test_stats['acc1']:.1f}%")
         exit(0)
 
@@ -317,12 +383,26 @@ def main(args):
             log_writer=log_writer,
             args=args
         )
-        if args.output_dir and epoch == args.epochs - 1:
-            misc.save_model(
-                args=args, model=model, model_without_ddp=model_without_ddp, optimizer=optimizer,
-                loss_scaler=loss_scaler, epoch=epoch)
-
         test_stats = evaluate(data_loader_val, model, device)
+        y_true, y_pred, y_prob = collect_predictions(report_loader, model_without_ddp, device)
+        current_f1 = f1_score(y_true, y_pred, labels=list(range(len(class_names))),
+                              average='macro', zero_division=0)
+        is_best = current_f1 > best_f1
+        best_f1 = max(best_f1, current_f1)
+        if misc.is_main_process():
+            val_metrics = metric_report(
+                y_true, y_pred, y_prob, class_names, args.output_dir or '.', 'val_latest',
+                make_plots=bool(args.output_dir), write_files=bool(args.output_dir))
+            if args.output_dir:
+                checkpoint = {'model': model_without_ddp.state_dict(),
+                              'optimizer': optimizer.state_dict(), 'epoch': epoch,
+                              'scaler': loss_scaler.state_dict(), 'args': args,
+                              'best_macro_f1': best_f1, 'val_macro_f1': current_f1}
+                torch.save(checkpoint, Path(args.output_dir) / 'checkpoint-latest.pth')
+                if is_best:
+                    torch.save(checkpoint, Path(args.output_dir) / 'checkpoint-best-f1.pth')
+                    metric_report(y_true, y_pred, y_prob, class_names,
+                                  args.output_dir, 'val_best')
         print(f"Accuracy of the network on the {len(dataset_val)} test images: {test_stats['acc1']:.1f}%")
         max_accuracy = max(max_accuracy, test_stats["acc1"])
         print(f'Max accuracy: {max_accuracy:.2f}%')
@@ -331,6 +411,9 @@ def main(args):
             log_writer.add_scalar('perf/test_acc1', test_stats['acc1'], epoch)
             log_writer.add_scalar('perf/test_acc5', test_stats['acc5'], epoch)
             log_writer.add_scalar('perf/test_loss', test_stats['loss'], epoch)
+            log_writer.add_scalar('perf/val_macro_f1', val_metrics['macro_f1'], epoch)
+            log_writer.add_scalar('perf/val_weighted_f1', val_metrics['weighted_f1'], epoch)
+            log_writer.add_scalar('perf/val_accuracy', val_metrics['accuracy'], epoch)
 
         log_stats = {**{f'train_{k}': v for k, v in train_stats.items()},
                         **{f'test_{k}': v for k, v in test_stats.items()},
@@ -338,6 +421,8 @@ def main(args):
                         'n_parameters': n_parameters}
 
         if args.output_dir and misc.is_main_process():
+            log_stats.update({f'val_{k}': v for k, v in val_metrics.items()})
+            log_stats['best_macro_f1'] = best_f1
             if log_writer is not None:
                 log_writer.flush()
             with open(os.path.join(args.output_dir, "log.txt"), mode="a", encoding="utf-8") as f:
