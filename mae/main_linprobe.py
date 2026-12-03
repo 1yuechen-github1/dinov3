@@ -35,8 +35,66 @@ from util.lars import LARS
 from util.crop import RandomResizedCrop
 
 import models_vit
+from sklearn.metrics import (accuracy_score, auc, classification_report,
+                             confusion_matrix, f1_score, precision_recall_curve,
+                             roc_curve)
 
 from engine_finetune import train_one_epoch, evaluate
+
+
+def metric_report(y_true, y_pred, y_prob, class_names, output_dir, prefix,
+                  make_plots=True, write_files=True):
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    cm = confusion_matrix(y_true, y_pred, labels=list(range(len(class_names))))
+    report = classification_report(y_true, y_pred, target_names=class_names,
+                                   output_dict=True, zero_division=0)
+    metrics = {'accuracy': accuracy_score(y_true, y_pred),
+               'macro_f1': f1_score(y_true, y_pred, average='macro', zero_division=0),
+               'weighted_f1': f1_score(y_true, y_pred, average='weighted', zero_division=0),
+               'per_class': report, 'confusion_matrix': cm.tolist()}
+    if write_files:
+        (output_dir / f'{prefix}_metrics.json').write_text(
+            json.dumps(metrics, ensure_ascii=False, indent=2), encoding='utf-8')
+    try:
+        if not make_plots:
+            raise ImportError
+        import matplotlib.pyplot as plt
+        import seaborn as sns
+        plt.figure(figsize=(max(6, len(class_names)), max(5, len(class_names) * .7)))
+        sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', xticklabels=class_names, yticklabels=class_names)
+        plt.xlabel('Predicted'); plt.ylabel('True'); plt.tight_layout()
+        plt.savefig(output_dir / f'{prefix}_confusion_matrix.png', dpi=180); plt.close()
+        plt.figure(figsize=(7, 6))
+        for c, name in enumerate(class_names):
+            if len(np.unique(y_true == c)) == 2:
+                fpr, tpr, _ = roc_curve((y_true == c).astype(int), y_prob[:, c])
+                plt.plot(fpr, tpr, label=f'{name} (AUC={auc(fpr, tpr):.3f})')
+        plt.plot([0, 1], [0, 1], 'k--'); plt.xlabel('False Positive Rate'); plt.ylabel('True Positive Rate')
+        plt.legend(); plt.tight_layout(); plt.savefig(output_dir / f'{prefix}_roc.png', dpi=180); plt.close()
+        plt.figure(figsize=(7, 6))
+        for c, name in enumerate(class_names):
+            precision, recall, _ = precision_recall_curve((y_true == c).astype(int), y_prob[:, c])
+            plt.plot(recall, precision, label=name)
+        plt.xlabel('Recall'); plt.ylabel('Precision'); plt.legend(); plt.tight_layout()
+        plt.savefig(output_dir / f'{prefix}_pr.png', dpi=180); plt.close()
+    except ImportError:
+        print('未安装 matplotlib/seaborn，跳过图像生成', flush=True)
+    print(f'[{prefix}] Accuracy={metrics["accuracy"]:.4f} Macro-F1={metrics["macro_f1"]:.4f} Weighted-F1={metrics["weighted_f1"]:.4f}', flush=True)
+    print(classification_report(y_true, y_pred, target_names=class_names, zero_division=0), flush=True)
+    return metrics
+
+
+@torch.no_grad()
+def collect_predictions(data_loader, model, device):
+    model.eval(); ys, ps, probs = [], [], []
+    for batch in data_loader:
+        images, target = batch[0].to(device, non_blocking=True), batch[-1].to(device, non_blocking=True)
+        with torch.cuda.amp.autocast():
+            output = model(images)
+        ys.append(target.cpu().numpy()); ps.append(output.argmax(1).cpu().numpy())
+        probs.append(torch.softmax(output, dim=1).cpu().numpy())
+    return np.concatenate(ys), np.concatenate(ps), np.concatenate(probs)
 
 
 def get_args_parser():
@@ -267,6 +325,8 @@ def main(args):
     print(f"Start training for {args.epochs} epochs")
     start_time = time.time()
     max_accuracy = 0.0
+    best_f1 = -1.0
+    class_names = list(dataset_train.classes)
     for epoch in range(args.start_epoch, args.epochs):
         if args.distributed:
             data_loader_train.sampler.set_epoch(epoch)
@@ -277,12 +337,27 @@ def main(args):
             log_writer=log_writer,
             args=args
         )
-        if args.output_dir:
-            misc.save_model(
-                args=args, model=model, model_without_ddp=model_without_ddp, optimizer=optimizer,
-                loss_scaler=loss_scaler, epoch=epoch)
-
         test_stats = evaluate(data_loader_val, model, device)
+        y_true, y_pred, y_prob = collect_predictions(data_loader_val, model, device)
+        val_metrics = metric_report(y_true, y_pred, y_prob, class_names, args.output_dir,
+                                    'val_latest', make_plots=True, write_files=True)
+        if args.output_dir and misc.is_main_process():
+            # Keep only the latest checkpoint and the best macro-F1 checkpoint.
+            misc.save_model(args=args, model=model, model_without_ddp=model_without_ddp,
+                            optimizer=optimizer, loss_scaler=loss_scaler, epoch=epoch)
+            latest_path = Path(args.output_dir) / f'checkpoint-{epoch}.pth'
+            latest_target = Path(args.output_dir) / 'checkpoint-latest.pth'
+            if latest_path.exists():
+                latest_path.replace(latest_target)
+            if val_metrics['macro_f1'] > best_f1:
+                best_f1 = val_metrics['macro_f1']
+                misc.save_model(args=args, model=model, model_without_ddp=model_without_ddp,
+                                optimizer=optimizer, loss_scaler=loss_scaler, epoch=epoch)
+                best_path = Path(args.output_dir) / f'checkpoint-{epoch}.pth'
+                best_target = Path(args.output_dir) / 'checkpoint-best-f1.pth'
+                if best_path.exists():
+                    best_path.replace(best_target)
+                print(f'New best macro-F1: {best_f1:.4f}', flush=True)
         print(f"Accuracy of the network on the {len(dataset_val)} test images: {test_stats['acc1']:.1f}%")
         max_accuracy = max(max_accuracy, test_stats["acc1"])
         print(f'Max accuracy: {max_accuracy:.2f}%')
@@ -294,6 +369,11 @@ def main(args):
 
         log_stats = {**{f'train_{k}': v for k, v in train_stats.items()},
                         **{f'test_{k}': v for k, v in test_stats.items()},
+                        'val_accuracy': val_metrics['accuracy'],
+                        'val_macro_f1': val_metrics['macro_f1'],
+                        'val_weighted_f1': val_metrics['weighted_f1'],
+                        'val_per_class': val_metrics['per_class'],
+                        'val_confusion_matrix': val_metrics['confusion_matrix'],
                         'epoch': epoch,
                         'n_parameters': n_parameters}
 
