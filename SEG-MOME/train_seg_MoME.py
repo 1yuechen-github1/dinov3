@@ -376,9 +376,9 @@ def visualize_training(images, masks, pred_masks, pred_cls, expert_masks=None, m
 
 def main():
     parser = argparse.ArgumentParser(description="Train MoME-SegViT model")
-    parser.add_argument('--data_dir', type=str, default=r'SEG_MOME1/data/data', help='数据目录')
+    parser.add_argument('--data_dir', type=str, default=r'/home/yongkang/CY-SPACE/code/Dinov3/dataset/finetune/Segmentation/json', help='数据目录')
     parser.add_argument('--mae_model', type=str, default='', help='MAE预训练模型路径')
-    parser.add_argument('--output_dir', type=str, default='./RandomInitialization', help='输出目录')
+    parser.add_argument('--output_dir', type=str, default='/home/yongkang/CY-SPACE/code/Dinov3/output/vitl16-2026-11-28/seg-mome', help='输出目录')
     parser.add_argument('--batch_size', type=int, default=1, help='批大小')
     parser.add_argument('--epochs', type=int, default=100, help='训练轮数')
     parser.add_argument('--lr', type=float, default=1e-4, help='学习率')
