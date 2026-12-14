@@ -85,6 +85,11 @@ def collect_predictions(data_loader, model, device):
     return np.concatenate(ys), np.concatenate(ps), np.concatenate(probs)
 
 
+def merge_prediction_batches(batches):
+    targets, predictions, probabilities = batches
+    return np.concatenate(targets), np.concatenate(predictions), np.concatenate(probabilities)
+
+
 def get_args_parser():
     parser = argparse.ArgumentParser('MAE fine-tuning for image classification', add_help=False)
     parser.add_argument('--batch_size', default=64, type=int,
@@ -226,18 +231,8 @@ def main(args):
             dataset_train, num_replicas=num_tasks, rank=global_rank, shuffle=True
         )
         print("Sampler_train = %s" % str(sampler_train))
-        if args.dist_eval:
-            if len(dataset_val) % num_tasks != 0:
-                print('Warning: Enabling distributed evaluation with an eval dataset not divisible by process number. '
-                      'This will slightly alter validation results as extra duplicate entries are added to achieve '
-                      'equal num of samples per-process.')
-            sampler_val = torch.utils.data.DistributedSampler(
-                dataset_val, num_replicas=num_tasks, rank=global_rank, shuffle=True)  # shuffle=True to reduce monitor bias
-        else:
-            sampler_val = torch.utils.data.SequentialSampler(dataset_val)
     else:
         sampler_train = torch.utils.data.RandomSampler(dataset_train)
-        sampler_val = torch.utils.data.SequentialSampler(dataset_val)
 
     if global_rank == 0 and args.log_dir is not None and not args.eval:
         os.makedirs(args.log_dir, exist_ok=True)
@@ -250,15 +245,8 @@ def main(args):
         batch_size=args.batch_size,
         num_workers=args.num_workers,
         pin_memory=args.pin_mem,
+        persistent_workers=args.num_workers > 0,
         drop_last=False,
-    )
-
-    data_loader_val = torch.utils.data.DataLoader(
-        dataset_val, sampler=sampler_val,
-        batch_size=args.batch_size,
-        num_workers=args.num_workers,
-        pin_memory=args.pin_mem,
-        drop_last=False
     )
 
     mixup_fn = None
@@ -351,7 +339,8 @@ def main(args):
     # Full validation data avoids duplicate/padded samples from distributed samplers.
     report_loader = torch.utils.data.DataLoader(
         dataset_val, batch_size=args.batch_size, shuffle=False,
-        num_workers=args.num_workers, pin_memory=args.pin_mem, drop_last=False)
+        num_workers=args.num_workers, pin_memory=args.pin_mem,
+        persistent_workers=args.num_workers > 0, drop_last=False)
     best_f1 = -1.0
     if args.resume:
         if args.resume.startswith('https'):
@@ -362,8 +351,9 @@ def main(args):
         del resume_state
 
     if args.eval:
-        test_stats = evaluate(data_loader_val, model, device)
-        y_true, y_pred, y_prob = collect_predictions(report_loader, model_without_ddp, device)
+        test_stats, prediction_batches = evaluate(
+            report_loader, model_without_ddp, device, return_predictions=True)
+        y_true, y_pred, y_prob = merge_prediction_batches(prediction_batches)
         if misc.is_main_process():
             metric_report(y_true, y_pred, y_prob, class_names, args.output_dir or '.',
                           'eval', make_plots=bool(args.output_dir), write_files=bool(args.output_dir))
@@ -383,8 +373,9 @@ def main(args):
             log_writer=log_writer,
             args=args
         )
-        test_stats = evaluate(data_loader_val, model, device)
-        y_true, y_pred, y_prob = collect_predictions(report_loader, model_without_ddp, device)
+        test_stats, prediction_batches = evaluate(
+            report_loader, model_without_ddp, device, return_predictions=True)
+        y_true, y_pred, y_prob = merge_prediction_batches(prediction_batches)
         current_f1 = f1_score(y_true, y_pred, labels=list(range(len(class_names))),
                               average='macro', zero_division=0)
         is_best = current_f1 > best_f1

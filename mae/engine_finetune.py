@@ -34,6 +34,8 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
     print_freq = 20
 
     accum_iter = args.accum_iter
+    pending_loss = torch.zeros((), device=device)
+    pending_steps = 0
 
     optimizer.zero_grad()
 
@@ -56,11 +58,8 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
             outputs = model(samples)
             loss = criterion(outputs, targets)
 
-        loss_value = loss.item()
-
-        if not math.isfinite(loss_value):
-            print("Loss is {}, stopping training".format(loss_value))
-            sys.exit(1)
+        pending_loss += loss.detach()
+        pending_steps += 1
 
         loss /= accum_iter
         loss_scaler(loss, optimizer, clip_grad=max_norm,
@@ -69,9 +68,6 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
         if (data_iter_step + 1) % accum_iter == 0:
             optimizer.zero_grad()
 
-        torch.cuda.synchronize()
-
-        metric_logger.update(loss=loss_value)
         min_lr = 10.
         max_lr = 0.
         for group in optimizer.param_groups:
@@ -80,14 +76,22 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
 
         metric_logger.update(lr=max_lr)
 
-        loss_value_reduce = misc.all_reduce_mean(loss_value)
-        if log_writer is not None and (data_iter_step + 1) % accum_iter == 0:
-            """ We use epoch_1000x as the x-axis in tensorboard.
-            This calibrates different curves when batch size changes.
-            """
-            epoch_1000x = int((data_iter_step / len(data_loader) + epoch) * 1000)
-            log_writer.add_scalar('loss', loss_value_reduce, epoch_1000x)
-            log_writer.add_scalar('lr', max_lr, epoch_1000x)
+        if pending_steps == print_freq or data_iter_step + 1 == len(data_loader):
+            loss_value = (pending_loss / pending_steps).item()
+            if not math.isfinite(loss_value):
+                print("Loss is {}, stopping training".format(loss_value))
+                sys.exit(1)
+            metric_logger.meters['loss'].update(loss_value, n=pending_steps)
+            loss_value_reduce = misc.all_reduce_mean(loss_value)
+            if log_writer is not None:
+                """ We use epoch_1000x as the x-axis in tensorboard.
+                This calibrates different curves when batch size changes.
+                """
+                epoch_1000x = int((data_iter_step / len(data_loader) + epoch) * 1000)
+                log_writer.add_scalar('loss', loss_value_reduce, epoch_1000x)
+                log_writer.add_scalar('lr', max_lr, epoch_1000x)
+            pending_loss.zero_()
+            pending_steps = 0
 
     # gather the stats from all processes
     metric_logger.synchronize_between_processes()
@@ -96,7 +100,7 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
 
 
 @torch.no_grad()
-def evaluate(data_loader, model, device):
+def evaluate(data_loader, model, device, return_predictions=False):
     criterion = torch.nn.CrossEntropyLoss()
 
     metric_logger = misc.MetricLogger(delimiter="  ")
@@ -104,6 +108,7 @@ def evaluate(data_loader, model, device):
 
     # switch to evaluation mode
     model.eval()
+    all_targets, all_predictions, all_probabilities = [], [], []
 
     for batch in metric_logger.log_every(data_loader, 10, header):
         images = batch[0]
@@ -116,6 +121,11 @@ def evaluate(data_loader, model, device):
             output = model(images)
             loss = criterion(output, target)
 
+        if return_predictions:
+            all_targets.append(target.cpu().numpy())
+            all_predictions.append(output.argmax(1).cpu().numpy())
+            all_probabilities.append(torch.softmax(output, dim=1).cpu().numpy())
+
         acc1, acc5 = accuracy(output, target, topk=(1, 5))
 
         batch_size = images.shape[0]
@@ -127,4 +137,7 @@ def evaluate(data_loader, model, device):
     print('* Acc@1 {top1.global_avg:.3f} Acc@5 {top5.global_avg:.3f} loss {losses.global_avg:.3f}'
           .format(top1=metric_logger.acc1, top5=metric_logger.acc5, losses=metric_logger.loss))
 
-    return {k: meter.global_avg for k, meter in metric_logger.meters.items()}
+    stats = {k: meter.global_avg for k, meter in metric_logger.meters.items()}
+    if return_predictions:
+        return stats, (all_targets, all_predictions, all_probabilities)
+    return stats
