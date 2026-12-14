@@ -390,9 +390,6 @@ def main(args):
         is_best = current_f1 > best_f1
         best_f1 = max(best_f1, current_f1)
         if misc.is_main_process():
-            val_metrics = metric_report(
-                y_true, y_pred, y_prob, class_names, args.output_dir or '.', 'val_latest',
-                make_plots=bool(args.output_dir), write_files=bool(args.output_dir))
             if args.output_dir:
                 checkpoint = {'model': model_without_ddp.state_dict(),
                               'optimizer': optimizer.state_dict(), 'epoch': epoch,
@@ -401,8 +398,6 @@ def main(args):
                 torch.save(checkpoint, Path(args.output_dir) / 'checkpoint-latest.pth')
                 if is_best:
                     torch.save(checkpoint, Path(args.output_dir) / 'checkpoint-best-f1.pth')
-                    metric_report(y_true, y_pred, y_prob, class_names,
-                                  args.output_dir, 'val_best')
         print(f"Accuracy of the network on the {len(dataset_val)} test images: {test_stats['acc1']:.1f}%")
         max_accuracy = max(max_accuracy, test_stats["acc1"])
         print(f'Max accuracy: {max_accuracy:.2f}%')
@@ -411,9 +406,7 @@ def main(args):
             log_writer.add_scalar('perf/test_acc1', test_stats['acc1'], epoch)
             log_writer.add_scalar('perf/test_acc5', test_stats['acc5'], epoch)
             log_writer.add_scalar('perf/test_loss', test_stats['loss'], epoch)
-            log_writer.add_scalar('perf/val_macro_f1', val_metrics['macro_f1'], epoch)
-            log_writer.add_scalar('perf/val_weighted_f1', val_metrics['weighted_f1'], epoch)
-            log_writer.add_scalar('perf/val_accuracy', val_metrics['accuracy'], epoch)
+            log_writer.add_scalar('perf/val_macro_f1', current_f1, epoch)
 
         log_stats = {**{f'train_{k}': v for k, v in train_stats.items()},
                         **{f'test_{k}': v for k, v in test_stats.items()},
@@ -421,12 +414,21 @@ def main(args):
                         'n_parameters': n_parameters}
 
         if args.output_dir and misc.is_main_process():
-            log_stats.update({f'val_{k}': v for k, v in val_metrics.items()})
+            log_stats['val_macro_f1'] = current_f1
             log_stats['best_macro_f1'] = best_f1
             if log_writer is not None:
                 log_writer.flush()
             with open(os.path.join(args.output_dir, "log.txt"), mode="a", encoding="utf-8") as f:
                 f.write(json.dumps(log_stats) + "\n")
+
+    # Run the full validation report once, using the model from the final epoch.
+    y_true, y_pred, y_prob = collect_predictions(report_loader, model_without_ddp, device)
+    if misc.is_main_process():
+        final_metrics = metric_report(
+            y_true, y_pred, y_prob, class_names, args.output_dir or '.', 'val_final',
+            make_plots=bool(args.output_dir), write_files=bool(args.output_dir))
+        if args.output_dir:
+            print(f"Final validation metrics saved to {Path(args.output_dir) / 'val_final_metrics.json'}", flush=True)
 
     total_time = time.time() - start_time
     total_time_str = str(datetime.timedelta(seconds=int(total_time)))
