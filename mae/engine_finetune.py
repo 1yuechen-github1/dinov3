@@ -126,7 +126,8 @@ def evaluate(data_loader, model, device, return_predictions=False):
             all_predictions.append(output.argmax(1).cpu().numpy())
             all_probabilities.append(torch.softmax(output, dim=1).cpu().numpy())
 
-        acc1, acc5 = accuracy(output, target, topk=(1, 5))
+        # Keep the existing acc5 log key; for fewer than 5 classes use top-C.
+        acc1, acc5 = accuracy(output, target, topk=(1, min(5, output.shape[1])))
 
         batch_size = images.shape[0]
         metric_logger.update(loss=loss.item())
