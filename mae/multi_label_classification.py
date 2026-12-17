@@ -145,7 +145,10 @@ def metric_report(y_true, y_pred, y_prob, class_names, output_dir, prefix,
                         x, y, _ = roc_curve(y_true[:, c], y_prob[:, c])
                     else:
                         y, x, _ = precision_recall_curve(y_true[:, c], y_prob[:, c])
-                    ax.plot(x, y, label=plot_names[c])
+                    score_key = 'roc_auc' if kind == 'roc' else 'average_precision'
+                    score_name = 'AUC' if kind == 'roc' else 'AP'
+                    score = per_label[name][score_key]
+                    ax.plot(x, y, label=f'{plot_names[c]} ({score_name}={score:.3f})')
                 ax.set_xlabel('False positive rate' if kind == 'roc' else 'Recall')
                 ax.set_ylabel('True positive rate' if kind == 'roc' else 'Precision')
                 if ax.lines:

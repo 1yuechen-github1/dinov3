@@ -26,9 +26,9 @@ LAUNCHER="python"
 # 要 finetune 的 checkpoint 列表（每行一个）
 # ============================================================
 CKPTS=(
-    "/home/yongkang/CY-SPACE/code/Dinov3/output/2026-12-11-ControlTest/finetune/multi_label_classification/mae_pretrain_vit_large/checkpoint-latest.pth"
-    "code/Dinov3/output/2026-12-11-ControlTest/finetune/multi_label_classification/pretrain_1k_shanghedou/checkpoint-latest.pth"
-    "/home/yongkang/CY-SPACE/code/Dinov3/output/2026-12-11-ControlTest/finetune/multi_label_classification/shanghedou/checkpoint-latest.pth"
+    "/home/yongkang/CY-SPACE/code/Dinov3/output/2026-12-11-ControlTest/finetune/multi_label_classification/mae_pretrain_vit_large"
+    "/home/yongkang/CY-SPACE/code/Dinov3/output/2026-12-11-ControlTest/finetune/multi_label_classification/pretrain_1k_shanghedou"
+    "/home/yongkang/CY-SPACE/code/Dinov3/output/2026-12-11-ControlTest/finetune/multi_label_classification/shanghedou"
     # 继续加...
 )
 
@@ -38,10 +38,10 @@ mkdir -p "${OUTPUT_ROOT}"
 # 循环执行
 # ============================================================
 for CKPT in "${CKPTS[@]}"; do
-    if [[ ! -f "${CKPT}" ]]; then
-        echo "[WARN] checkpoint not found, skip: ${CKPT}"
-        continue
-    fi
+    # if [[ ! -f "${CKPT}" ]]; then
+    #     echo "[WARN] checkpoint not found, skip: ${CKPT}"
+    #     continue
+    # fi
 
     # 用 checkpoint 文件名（去路径和扩展名）生成 run 名
     CKPT_NAME="$(basename "${CKPT}")"
@@ -62,7 +62,7 @@ for CKPT in "${CKPTS[@]}"; do
         --num_workers "${NUM_WORKERS}" \
         --data_path "${DATA_PATH}" \
         --nb_classes "${NB_CLASSES}" \
-        --resume "${CKPT}" \
+        --resume "${CKPT}/checkpoint-latest.pth" \
         --output_dir "${RUN_DIR}" \
         --log_dir "${RUN_DIR}" \
         --dist_eval \
