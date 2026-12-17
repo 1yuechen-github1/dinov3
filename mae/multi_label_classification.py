@@ -77,6 +77,31 @@ class MultiLabelDataset(torch.utils.data.Dataset):
         return image, torch.tensor(labels, dtype=torch.float32)
 
 
+def plot_label_font(class_names):
+    """Find a font containing the label glyphs; allow a server-side override."""
+    from matplotlib import font_manager, ft2font
+    required = {ord(char) for name in class_names for char in name if not char.isspace()}
+    override = os.environ.get('MAE_PLOT_FONT')
+    if override:
+        candidates = [override]
+    else:
+        preferred = ('noto sans cjk', 'source han sans', 'microsoft yahei',
+                     'simhei', 'wenquanyi', 'arial unicode')
+        fonts = font_manager.fontManager.ttflist
+        candidates = [f.fname for f in fonts
+                      if any(name in f.name.lower() for name in preferred)]
+        candidates += [f.fname for f in fonts if f.fname not in candidates]
+    for path in candidates:
+        try:
+            if required.issubset(ft2font.FT2Font(path).get_charmap()):
+                return font_manager.FontProperties(fname=path)
+        except (OSError, RuntimeError):
+            continue
+    if override:
+        raise ValueError(f'MAE_PLOT_FONT cannot render all label characters: {override}')
+    return None
+
+
 def metric_report(y_true, y_pred, y_prob, class_names, output_dir, prefix,
                   make_plots=True, write_files=True):
     from sklearn.metrics import multilabel_confusion_matrix, average_precision_score, roc_auc_score
@@ -102,6 +127,15 @@ def metric_report(y_true, y_pred, y_prob, class_names, output_dir, prefix,
         try:
             import matplotlib.pyplot as plt
             output_dir.mkdir(parents=True, exist_ok=True)
+            label_font = plot_label_font(class_names)
+            # A minimal Linux server may have no Chinese fonts. Use stable IDs
+            # and save the original names rather than producing unreadable text.
+            plot_names = class_names if label_font else [f'Label {i + 1}' for i in range(len(class_names))]
+            if label_font is None:
+                (output_dir / f'{prefix}_label_mapping.json').write_text(
+                    json.dumps(dict(zip(plot_names, class_names)), ensure_ascii=False, indent=2),
+                    encoding='utf-8')
+                print('No font covers label names; using Label IDs. Set MAE_PLOT_FONT to a CJK font file.')
             for kind in ('roc', 'pr'):
                 fig, ax = plt.subplots(figsize=(7, 6))
                 for c, name in enumerate(class_names):
@@ -111,11 +145,11 @@ def metric_report(y_true, y_pred, y_prob, class_names, output_dir, prefix,
                         x, y, _ = roc_curve(y_true[:, c], y_prob[:, c])
                     else:
                         y, x, _ = precision_recall_curve(y_true[:, c], y_prob[:, c])
-                    ax.plot(x, y, label=name)
+                    ax.plot(x, y, label=plot_names[c])
                 ax.set_xlabel('False positive rate' if kind == 'roc' else 'Recall')
                 ax.set_ylabel('True positive rate' if kind == 'roc' else 'Precision')
                 if ax.lines:
-                    ax.legend()
+                    ax.legend(prop=label_font)
                 fig.tight_layout()
                 fig.savefig(output_dir / f'{prefix}_{kind}.png', dpi=180)
                 plt.close(fig)
