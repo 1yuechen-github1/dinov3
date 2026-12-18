@@ -30,6 +30,32 @@ def set_seed(seed: int):
     torch.cuda.manual_seed_all(seed)
 
 
+def extract_backbone_state(checkpoint):
+    """Unwrap training checkpoints and prefer the EMA teacher backbone."""
+    state = checkpoint
+    for _ in range(8):
+        if not isinstance(state, dict):
+            raise ValueError('Checkpoint model state must be a dictionary')
+        child = next((key for key in ('teacher', 'model', 'state_dict', 'backbone', 'student')
+                      if isinstance(state.get(key), dict)), None)
+        if child is None:
+            break
+        print(f'[model] unwrap checkpoint[{child}]', flush=True)
+        state = state[child]
+    state = {k.removeprefix('module.').removeprefix('_orig_mod.'): v
+             for k, v in state.items() if isinstance(v, torch.Tensor)}
+    for prefix in ('teacher.backbone.', 'teacher.', 'student.backbone.', 'student.', 'backbone.'):
+        selected = {k[len(prefix):]: v for k, v in state.items() if k.startswith(prefix)}
+        if selected:
+            print(f'[model] selected prefix: {prefix}', flush=True)
+            state = selected
+            break
+    state = {k.removeprefix('module.').removeprefix('backbone.'): v for k, v in state.items()}
+    if 'patch_embed.proj.weight' not in state:
+        raise ValueError(f'No compatible ViT backbone found; example keys: {list(state)[:12]}')
+    return state
+
+
 class FullClassifier(nn.Module):
     def __init__(self, backbone, num_classes):
         super().__init__()
@@ -239,7 +265,25 @@ def main():
 
     # 2. 加载数据集
     print("[data] scanning images", flush=True)
-    dataset = datasets.ImageFolder(args.data, transform=transform)
+    data_root = Path(args.data)
+    has_splits = (data_root / 'train').is_dir() or (data_root / 'val').is_dir()
+    if has_splits:
+        if not all((data_root / split).is_dir() for split in ('train', 'val')):
+            raise ValueError('Split dataset requires both train/ and val/ directories')
+        train_root = data_root / 'train'
+        train_base = datasets.ImageFolder(train_root, transform=transform)
+        dataset = datasets.ImageFolder(data_root / 'val', transform=transform)
+        if train_base.class_to_idx != dataset.class_to_idx:
+            raise ValueError('Train/val class names and mappings must agree')
+        train_ds = Subset(train_base, list(range(len(train_base))))
+        val_ds = Subset(dataset, list(range(len(dataset))))
+        print(f'[data] using existing splits: train={len(train_ds)}, val={len(val_ds)}; test untouched')
+    else:
+        train_root = data_root
+        dataset = datasets.ImageFolder(data_root, transform=transform)
+        train_ds, val_ds = stratified_split(dataset, args.val_ratio, args.seed)
+    if len(dataset.classes) < 2:
+        raise ValueError('At least two image classes are required')
     print(f"共 {len(dataset)} 张图片，{len(dataset.classes)} 个类别：{dataset.classes}")
 
     # 3. 加载冻结的 backbone
@@ -265,10 +309,7 @@ def main():
         model, _ = build_model(cfg.student, only_teacher=True, img_size=224, device="meta")
         model.to_empty(device="cpu")
         checkpoint = torch.load(args.weights, map_location="cpu", weights_only=True)
-        state = checkpoint.get("teacher", checkpoint)
-        state = {k.removeprefix("module."): v for k, v in state.items()}
-        if any(k.startswith("backbone.") for k in state):
-            state = {k.removeprefix("backbone."): v for k, v in state.items() if k.startswith("backbone.")}
+        state = extract_backbone_state(checkpoint)
         # Training checkpoints may contain auxiliary storage-token and
         # qkv bias-mask buffers that are not needed for frozen CLS features.
         # Load the backbone compatibly and fail only on real tensor shape errors.
@@ -293,8 +334,7 @@ def main():
         torch.cuda.synchronize()
     print("[model] ready", flush=True)
 
-    train_ds, val_ds = stratified_split(dataset, args.val_ratio, args.seed)
-    train_images = datasets.ImageFolder(args.data, transform=transforms.Compose([
+    train_images = datasets.ImageFolder(train_root, transform=transforms.Compose([
         transforms.RandomResizedCrop(224, scale=(0.7, 1.0)),
         transforms.RandomHorizontalFlip(), transforms.ToTensor(),
         transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
