@@ -53,7 +53,42 @@ def extract_backbone_state(checkpoint):
     state = {k.removeprefix('module.').removeprefix('backbone.'): v for k, v in state.items()}
     if 'patch_embed.proj.weight' not in state:
         raise ValueError(f'No compatible ViT backbone found; example keys: {list(state)[:12]}')
-    return state
+    return materialize_checkpoint_tensors(state)
+
+
+def materialize_checkpoint_tensors(state):
+    """Unwrap only DTensors whose local value is the complete global tensor.
+
+    A standalone shard cannot be reconstructed without the other ranks. Do not
+    call full_tensor() here: this single-process loader has no matching mesh.
+    """
+    from torch.distributed.tensor import DTensor
+    result = {}
+    converted = 0
+    for name, value in state.items():
+        if isinstance(value, DTensor):
+            placements = value.placements
+            mesh_shape = tuple(value.device_mesh.mesh.shape)
+            complete = all(
+                placement.is_replicate() or mesh_shape[axis] == 1
+                for axis, placement in enumerate(placements)
+            )
+            if not complete:
+                raise RuntimeError(
+                    f'Checkpoint tensor {name} is distributed across multiple ranks: '
+                    f'placements={placements}, mesh={mesh_shape}. '
+                    'Export a full, ordinary-Tensor teacher/backbone state_dict '
+                    'from the original distributed training environment first; '
+                    'a single shard cannot be loaded safely for single-GPU fine-tuning.'
+                )
+            local = value.to_local()
+            if tuple(local.shape) != tuple(value.shape):
+                raise RuntimeError(f'Incomplete local checkpoint tensor: {name}')
+            value = local
+            converted += 1
+        result[name] = value.detach().cpu()
+    print(f'[model] converted {converted} complete DTensors to ordinary tensors', flush=True)
+    return result
 
 
 class FullClassifier(nn.Module):
