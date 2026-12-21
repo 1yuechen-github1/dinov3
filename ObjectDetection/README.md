@@ -85,3 +85,28 @@ and classes.json. Metrics use original image coordinates after postprocessing.
 This entry point trains/evaluates boxes, not segmentation masks or deployment
 visualizations. No GPU performance or model-quality claim is made before running
 on the server.
+
+
+## Independent test and visualization
+
+```
+python ObjectDetection/test.py --checkpoint /path/to/best.pth \
+  --data /path/to/data --output /path/to/test_results \
+  --score-threshold 0.5 --max-images 100
+```
+
+Reads data/test/ by default; --split val explicitly evaluates validation data.
+Only the trained detector checkpoint is needed; original pretrained weights are
+not reloaded. DINO configuration must still be available; use --config to override
+its path if moved. Outputs metrics.json (COCO mAP/AP50/AP75/AR), per_class_metrics.csv,
+predictions.jsonl, classes.json and visualization PNGs. Green=GT, red=prediction;
+ASCII class IDs map to names in classes.json. --max-images -1 draws all images.
+The score threshold affects visualization only. Metrics retain detector ranking
+outputs down to 0.001 with its normal NMS and maximum-detection settings; COCO
+uses at most 100 detections/image. AP/AR=-1 means undefined, e.g. no GT objects.
+Visualizations show boxes, not attention or causal explanations.
+
+Batch evaluation: edit RUN_ROOT and DATA_PATH in
+batch_train/ObjectDetection/batch_object_detection_eval.bash, then run with bash.
+It evaluates every best.pth found recursively under RUN_ROOT in separate output
+directories. Choose a single batch experiment root to avoid accidental duplicates.

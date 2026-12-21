@@ -93,19 +93,20 @@ def load_helper():
 class ViTBackbone(nn.Module):
     out_channels = 256
 
-    def __init__(self, args):
+    def __init__(self, args, load_pretrained=True):
         super().__init__()
         self.kind = args.backbone
-        checkpoint = torch.load(args.weights, map_location='cpu', weights_only=False)
+        checkpoint = torch.load(args.weights, map_location='cpu', weights_only=False) if load_pretrained else None
         if self.kind == 'mae':
             sys.path.insert(0, str(ROOT / 'mae'))
             import models_vit
             from util.pos_embed import interpolate_pos_embed
             self.encoder = models_vit.vit_large_patch16(img_size=args.image_size, num_classes=0, global_pool=False)
-            state = checkpoint.get('model', checkpoint)
+            state = checkpoint.get('model', checkpoint) if load_pretrained else {}
             state = {k.removeprefix('module.'): v for k, v in state.items()}
             state = {k: v for k, v in state.items() if not k.startswith(('decoder_', 'head.', 'fc_norm.')) and k != 'mask_token'}
-            interpolate_pos_embed(self.encoder, state)
+            if load_pretrained:
+                interpolate_pos_embed(self.encoder, state)
         else:
             from omegaconf import OmegaConf
             from dinov3.models import build_model
@@ -117,8 +118,9 @@ class ViTBackbone(nn.Module):
             cfg.student.fp8_enabled = False
             self.encoder, _ = build_model(cfg.student, only_teacher=True, img_size=args.image_size, device='meta')
             self.encoder.to_empty(device='cpu')
-            state = helper.extract_backbone_state(checkpoint)
-        self.encoder.load_state_dict(state, strict=True)
+            state = helper.extract_backbone_state(checkpoint) if load_pretrained else {}
+        if load_pretrained:
+            self.encoder.load_state_dict(state, strict=True)
         self.encoder.requires_grad_(True)
         self.proj = nn.Conv2d(self.encoder.embed_dim, self.out_channels, 1)
 
@@ -137,8 +139,8 @@ class ViTBackbone(nn.Module):
         return OrderedDict([('0', self.proj(features))])
 
 
-def build_detector(args, num_classes):
-    backbone = ViTBackbone(args)
+def build_detector(args, num_classes, load_pretrained=True):
+    backbone = ViTBackbone(args, load_pretrained=load_pretrained)
     return FasterRCNN(backbone, num_classes=num_classes + 1,
         min_size=args.image_size, max_size=args.image_size,
         fixed_size=(args.image_size, args.image_size), size_divisible=16,
@@ -167,7 +169,7 @@ def main():
     p.add_argument('--output', default='ObjectDetection/output')
     p.add_argument('--image-size', type=int, default=512)
     p.add_argument('--batch-size', type=int, default=2)
-    p.add_argument('--epochs', type=int, default=50)
+    p.add_argument('--epochs', type=int, default=100)
     p.add_argument('--lr', type=float, default=1e-5)
     p.add_argument('--head-lr', type=float, default=1e-4)
     p.add_argument('--workers', type=int, default=4)
