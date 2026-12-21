@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from tqdm.auto import tqdm
 from PIL import Image
 from torch import nn
 from torch.utils.data import Dataset, DataLoader
@@ -150,7 +151,7 @@ def evaluate(model, loader, device):
     from torchmetrics.detection.mean_ap import MeanAveragePrecision
     metric = MeanAveragePrecision(box_format='xyxy', iou_type='bbox', class_metrics=True)
     model.eval()
-    for images, targets in loader:
+    for images, targets in tqdm(loader, desc='Validation', unit='batch', dynamic_ncols=True):
         outputs = model([im.to(device) for im in images])
         metric.update([{k: v.cpu() for k, v in out.items()} for out in outputs],
                       [{k: v for k, v in target.items() if k in ('boxes', 'labels', 'area', 'iscrowd')} for target in targets])
@@ -215,7 +216,9 @@ def main():
         print(metrics); return
     for epoch in range(start, args.epochs):
         model.train(); total = 0.
-        for images, targets in train_loader:
+        progress = tqdm(train_loader, desc=f'Epoch {epoch + 1}/{args.epochs}',
+                        unit='batch', dynamic_ncols=True)
+        for step, (images, targets) in enumerate(progress, start=1):
             optimizer.zero_grad(set_to_none=True)
             with torch.autocast(device_type=device.type, enabled=device.type == 'cuda'):
                 losses = model([im.to(device, non_blocking=True) for im in images],
@@ -226,6 +229,7 @@ def main():
             scaler.scale(loss).backward(); scaler.unscale_(optimizer)
             nn.utils.clip_grad_norm_(model.parameters(), 1.)
             scaler.step(optimizer); scaler.update(); total += loss.item()
+            progress.set_postfix(loss=f'{loss.item():.4f}', avg_loss=f'{total / step:.4f}')
         metrics = evaluate(model, val_loader, device)
         improved = metrics['map'] > best; best = max(best, metrics['map'])
         checkpoint = dict(model=model.state_dict(), optimizer=optimizer.state_dict(), scaler=scaler.state_dict(),

@@ -4,12 +4,12 @@ set -euo pipefail
 # Run from any directory; use the training entry point in this checkout.
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
-TRAIN_SCRIPT="${REPO_ROOT}/ObjectDetection/train.py"
+TRAIN_SCRIPT="/home/yongkang/CY-SPACE/code/Dinov3/dinov3/ObjectDetection/train.py"
 
 # Edit DATA_PATH to your LabelMe dataset root containing train/ and val/.
-DATA_PATH="${DATA_PATH:-${REPO_ROOT}/../dataset/detection}"
-PRETRAIN_ROOT="${PRETRAIN_ROOT:-${REPO_ROOT}/../output/2026-12-11-ControlTest/pretrain}"
-OUTPUT_ROOT="${OUTPUT_ROOT:-${REPO_ROOT}/../output/object_detection}"
+DATA_PATH="/home/yongkang/CY-SPACE/code/Dinov3/dataset/finetune/ObjectDetection"
+PRETRAIN_ROOT="/home/yongkang/CY-SPACE/code/Dinov3/output/2026-12-11-ControlTest/pretrain"
+OUTPUT_ROOT="/home/yongkang/CY-SPACE/code/Dinov3/output/2026-12-11-ControlTest/finetune/ObjectDetection"
 PYTHON_BIN="${PYTHON_BIN:-python}"
 
 IMAGE_SIZE=512
@@ -23,11 +23,12 @@ SEED=0
 DINO_CONFIG="${DINO_CONFIG:-}"
 
 # Paired entries: backbone type and checkpoint path at the same index.
-BACKBONES=(mae mae dinov3)
+BACKBONES=(mae mae dinov3 mae)
 CKPTS=(
     "${PRETRAIN_ROOT}/mae_pretrain_vit_large.pth"
     "${PRETRAIN_ROOT}/pretrain_1k_shanghedou.pth"
     "${PRETRAIN_ROOT}/dinov3-1k_shanghedou.pth"
+    "${PRETRAIN_ROOT}/shanghedou.pth"
 )
 
 [[ ${#BACKBONES[@]} -eq ${#CKPTS[@]} ]] || { echo 'BACKBONES/CKPTS lengths differ' >&2; exit 1; }
