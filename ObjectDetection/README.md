@@ -110,3 +110,20 @@ Batch evaluation: edit RUN_ROOT and DATA_PATH in
 batch_train/ObjectDetection/batch_object_detection_eval.bash, then run with bash.
 It evaluates every best.pth found recursively under RUN_ROOT in separate output
 directories. Choose a single batch experiment root to avoid accidental duplicates.
+
+
+### Detection Precision / Recall / F1 curves
+
+Testing also writes precision_confidence.png, recall_confidence.png,
+f1_confidence.png, precision_recall.png and confidence_curves.csv (overall micro
+and per class). ASCII Class IDs correspond to classes.json. Matching is greedy
+in descending score order, same class, one-to-one within each image, with
+--match-iou 0.5 by default. Duplicate boxes count as false positives; wrong class
+predictions are false positives and leave the true object unmatched.
+metrics.json/operating_point reports P/R/F1 and TP/FP/FN at --metric-threshold 0.5.
+Choose this threshold on validation data, then keep it fixed on test data.
+Undefined precision/recall uses zero; classes without GT are omitted from plots
+but their predictions still contribute to micro false positives. These curves
+use detector outputs after NMS and its top-100 cap with score floor 0.001;
+they are not COCO AP curves and do not change the existing COCO mAP calculation.
+No additional model inference is needed to generate them.
