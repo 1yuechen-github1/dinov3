@@ -65,6 +65,8 @@ def detection_curves(records, gt_counts, classes, output, iou, threshold):
     for col, name in [(1,'Precision'), (2,'Recall'), (3,'F1')]:
         fig, ax = plt.subplots(figsize=(8,6))
         for label, rows in curves.items():
+            if label == 0 and len(classes) == 1:
+                continue
             if label and not gt_counts[label-1]:
                 continue
             display = 'All (micro)' if label == 0 else f'Class {label}'
@@ -75,6 +77,8 @@ def detection_curves(records, gt_counts, classes, output, iou, threshold):
         fig.savefig(output/f'{name.lower()}_confidence.png',dpi=180); plt.close(fig)
     fig, ax = plt.subplots(figsize=(8,6))
     for label, rows in curves.items():
+        if label == 0 and len(classes) == 1:
+            continue
         if label and not gt_counts[label-1]: continue
         ax.plot(rows[:,2], rows[:,1], label='All (micro)' if label == 0 else f'Class {label}')
     ax.set(xlabel='Recall',ylabel='Precision',xlim=(0,1.02),ylim=(0,1.02),title=f'PR (IoU={iou:g})')
